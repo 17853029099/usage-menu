@@ -42,6 +42,12 @@ final class Dashboard: ObservableObject {
             }
         }
     }
+    @Published var menuPoolOrder = Pool.menuOrder(from: UserDefaults.standard.stringArray(forKey: "menuPoolOrder") ?? []) {
+        didSet {
+            UserDefaults.standard.set(menuPoolOrder.map(\.rawValue), forKey: "menuPoolOrder")
+            onChange?()
+        }
+    }
     @Published var menuFontSize = MenuFontSize(rawValue: UserDefaults.standard.integer(forKey: "menuFontSize")) ?? .medium {
         didSet {
             UserDefaults.standard.set(menuFontSize.rawValue, forKey: "menuFontSize")
@@ -523,13 +529,25 @@ private struct Panel: View {
             } else if let error = model.loginError {
                 Text(error).foregroundStyle(.secondary)
             }
-            HStack(spacing: 12) {
+            HStack(spacing: 6) {
                 Text("菜单栏显示")
-                ForEach(Pool.allCases) { pool in
+                ForEach(model.menuPoolOrder.indices, id: \.self) { index in
+                    let pool = model.menuPoolOrder[index]
                     Toggle(pool.title, isOn: Binding(
                         get: { model.menuPools.contains(pool) },
                         set: { model.setMenuVisibility($0, for: pool) }
                     )).toggleStyle(.checkbox).fixedSize()
+                    if index + 1 < model.menuPoolOrder.count {
+                        let hint = "交换 \(pool.title) 和 \(model.menuPoolOrder[index + 1].title) 的位置"
+                        Button {
+                            model.menuPoolOrder.swapAt(index, index + 1)
+                        } label: {
+                            Image(systemName: "arrow.left.arrow.right")
+                        }
+                        .controlSize(.small)
+                        .accessibilityLabel(Text(hint))
+                        .help(hint)
+                    }
                 }
                 Spacer()
                 Button("退出") { NSApp.terminate(nil) }
@@ -644,7 +662,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func drawTitle() {
         guard let button = item.button else { return }
-        let pools = Pool.allCases.filter(model.menuPools.contains)
+        let pools = model.menuPoolOrder.filter(model.menuPools.contains)
         if pools.isEmpty {
             button.image = NSImage(systemSymbolName: "chart.bar.fill", accessibilityDescription: nil)
             button.toolTip = "用量查看"

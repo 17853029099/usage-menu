@@ -164,6 +164,7 @@ private struct AgyResponse: Decodable {
                 struct Bucket: Decodable {
                     let id: String
                     let window: String
+                    let disabled: Bool?
                     let remaining_fraction: Double?
                     let reset_time: String?
                 }
@@ -210,7 +211,10 @@ func parseAntigravity(_ data: Data) throws -> Reading {
     for bucket in reply.command.data.groups.flatMap(\.buckets) {
         guard (bucket.id, bucket.window) == ("gemini-weekly", "weekly") ||
               (bucket.id, bucket.window) == ("gemini-5h", "5h") else { continue }
-        let window = try Window(used: bucket.remaining_fraction.map { (1 - $0) * 100 }, reset: isoDate(bucket.reset_time))
+        // 周额度耗尽时，停用的 5 小时窗口仍可能携带上次的余额和重置时间。
+        let disabled = bucket.disabled == true
+        let used = disabled ? 100 : bucket.remaining_fraction.map { 100 - $0 * 100 }
+        let window = try Window(used: used, reset: disabled ? nil : isoDate(bucket.reset_time), displaysSubpercentAsZero: true)
         if bucket.window == "weekly" { reading.week = window }
         else { reading.five = window }
     }

@@ -3,6 +3,15 @@ import Foundation
 enum Pool: String, CaseIterable, Identifiable {
     case gemini, agGemini, codex
     var id: Self { self }
+
+    static func menuOrder(from saved: [String]) -> [Pool] {
+        var order: [Pool] = []
+        for pool in saved.compactMap(Pool.init(rawValue:)) + allCases where !order.contains(pool) {
+            order.append(pool)
+        }
+        return order
+    }
+
     var title: String {
         switch self {
         case .codex: return "Codex"
@@ -38,8 +47,9 @@ struct Window: Equatable {
     let used: Double?
     let reset: Date?
     let observed: Date?
+    let displaysSubpercentAsZero: Bool
 
-    init(used: Double?, reset: Date?, observed: Date? = nil) throws {
+    init(used: Double?, reset: Date?, observed: Date? = nil, displaysSubpercentAsZero: Bool = false) throws {
         if let used, !used.isFinite || !(0...100).contains(used) {
             throw QuotaError("来源返回了无效百分比")
         }
@@ -47,6 +57,7 @@ struct Window: Equatable {
         // Some providers encode an unset reset time as the Unix epoch.
         self.reset = reset.flatMap { $0.timeIntervalSince1970 > 0 ? $0 : nil }
         self.observed = observed
+        self.displaysSubpercentAsZero = displaysSubpercentAsZero
     }
 
     /// 仅比较配额数值与重置时间（忽略观测时间戳；重置时间允许 90 秒容差，
@@ -65,7 +76,7 @@ struct Window: Equatable {
 
     /// 返回携带明确观测时间的副本（用于单栏部分刷新合并时保留旧栏原始观测时间）。
     func withObserved(_ date: Date) -> Window {
-        (try? Window(used: used, reset: reset, observed: observed ?? date)) ?? self
+        (try? Window(used: used, reset: reset, observed: observed ?? date, displaysSubpercentAsZero: displaysSubpercentAsZero)) ?? self
     }
 
     /// 判断历史窗口在当前时刻是否仍有效可保留（未到重置时间；无重置时间则检查不超过最大保鲜时长）。
@@ -80,7 +91,9 @@ struct Window: Equatable {
 
     func percent(remaining: Bool, at now: Date) -> String {
         guard let used, reset.map({ $0 > now }) ?? true else { return "—" }
-        return formatPercent(remaining ? 100 - used : used)
+        let value = remaining ? 100 - used : used
+        if remaining && displaysSubpercentAsZero && value < 1 { return "0%" }
+        return formatPercent(value)
     }
 
     func projectedRemaining(duration: TimeInterval, observed: Date, now: Date) -> Double? {

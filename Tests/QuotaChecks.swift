@@ -227,6 +227,10 @@ struct QuotaChecks {
         precondition(updateAge(since: now, now: now.addingTimeInterval(3660)) == "61 分钟前更新")
         precondition(countdown(nil, now: now) == "—")
         precondition(Pool.allCases == [.gemini, .agGemini, .codex])
+        precondition(Pool.menuOrder(from: []) == Pool.allCases)
+        precondition(Pool.menuOrder(from: ["codex", "unknown", "codex", "agGemini"]) == [.codex, .agGemini, .gemini])
+        let reordered: [Pool] = [.agGemini, .codex, .gemini]
+        precondition(Pool.menuOrder(from: reordered.map(\.rawValue)) == reordered)
 
         // 7. Codex 与 Antigravity 解析（含多行格式化 JSON + 前置日志兼容）
         let codex = try parseCodex(Data(#"{"result":{"rateLimits":{"primary":{"usedPercent":48,"windowDurationMins":10080},"secondary":null}}}"#.utf8))
@@ -257,6 +261,33 @@ struct QuotaChecks {
         """
         let agy = try parseAntigravity(Data(prettyAgy.utf8))
         precondition(agy.week?.used == 100 && agy.five == nil)
+
+        func agyWindows(_ fiveHourFields: String, weekly: Double) throws -> Reading {
+            let json = """
+            {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
+              {"id":"gemini-5h","window":"5h",\(fiveHourFields)},
+              {"id":"gemini-weekly","window":"weekly","remaining_fraction":\(weekly)}
+            ]}]}}}
+            """
+            return try parseAntigravity(Data(json.utf8))
+        }
+        for staleFraction in [0.004, 0.46510472893714905] {
+            let blocked = try agyWindows(
+                #""disabled":true,"remaining_fraction":\#(staleFraction),"reset_time":"2026-12-02T11:00:00Z""#,
+                weekly: 0
+            )
+            precondition(blocked.week?.percent(remaining: true, at: now) == "0%")
+            precondition(blocked.five?.percent(remaining: true, at: now) == "0%")
+            precondition(blocked.five?.reset == nil)
+        }
+        let active = try agyWindows(#""disabled":false,"remaining_fraction":0.004"#, weekly: 0.5)
+        precondition(active.five?.percent(remaining: true, at: now) == "0%")
+        precondition(active.five?.used == 99.6)
+        let nearOne = try agyWindows(#""remaining_fraction":0.0099"#, weekly: 0.01)
+        precondition(nearOne.five?.percent(remaining: true, at: now) == "0%")
+        precondition(nearOne.week?.percent(remaining: true, at: now) == "1%")
+        let unknown = try agyWindows(#""remaining_fraction":null"#, weekly: 0.5)
+        precondition(unknown.five?.percent(remaining: true, at: now) == "—")
 
         // 8. 过期窗口与到期外推预测检查
         let expired = try Window(used: 90, reset: now)
