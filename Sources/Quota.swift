@@ -89,10 +89,14 @@ struct Window: Equatable {
         return now.timeIntervalSince(sampleTime) < maxAgeWithoutReset
     }
 
+    var displayedRemaining: Double? {
+        guard let used else { return nil }
+        let value = 100 - used
+        return displaysSubpercentAsZero && value < 1 ? 0 : value
+    }
+
     func percent(remaining: Bool, at now: Date) -> String {
-        guard let used, reset.map({ $0 > now }) ?? true else { return "—" }
-        let value = remaining ? 100 - used : used
-        if remaining && displaysSubpercentAsZero && value < 1 { return "0%" }
+        guard let value = remaining ? displayedRemaining : used, reset.map({ $0 > now }) ?? true else { return "—" }
         return formatPercent(value)
     }
 
@@ -102,6 +106,28 @@ struct Window: Equatable {
         let elapsed = duration - reset.timeIntervalSince(observed)
         guard elapsed > 0, elapsed < duration else { return nil }
         return max(0, 100 - used * duration / elapsed)
+    }
+}
+
+extension Pool {
+    // 等到下一次读数确认周额度恢复，再展示 5 小时窗口，避免复用旧周期的额度。
+    func hasExhaustedWeek(_ reading: Reading?) -> Bool {
+        self == .agGemini && reading?.week?.displayedRemaining == 0
+    }
+
+    func menuSummary(for reading: Reading?, at now: Date) -> (fields: [String], detail: String) {
+        let weekly = reading?.week?.percent(remaining: true, at: now) ?? "—"
+        if hasExhaustedWeek(reading) {
+            let reset = countdown(reading?.week?.reset, now: now)
+            return ([reset, weekly], "距周重置 \(reset)　周剩余 \(weekly)")
+        }
+        if self == .codex {
+            let reset = countdown(reading?.week?.reset, now: now)
+            return ([weekly, reset], "周剩余 \(weekly)　距周重置 \(reset)")
+        }
+        let five = reading?.five?.percent(remaining: true, at: now) ?? "—"
+        let reset = countdown(reading?.five?.reset, now: now)
+        return ([five, reset, weekly], "5 小时剩余 \(five)　距 5 小时重置 \(reset)　周剩余 \(weekly)")
     }
 }
 

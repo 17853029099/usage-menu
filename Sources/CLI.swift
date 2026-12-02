@@ -214,7 +214,8 @@ func parseAntigravity(_ data: Data) throws -> Reading {
         // 周额度耗尽时，停用的 5 小时窗口仍可能携带上次的余额和重置时间。
         let disabled = bucket.disabled == true
         let used = disabled ? 100 : bucket.remaining_fraction.map { 100 - $0 * 100 }
-        let window = try Window(used: used, reset: disabled ? nil : isoDate(bucket.reset_time), displaysSubpercentAsZero: true)
+        let reset = disabled && bucket.window == "5h" ? nil : isoDate(bucket.reset_time)
+        let window = try Window(used: used, reset: reset, displaysSubpercentAsZero: true)
         if bucket.window == "weekly" { reading.week = window }
         else { reading.five = window }
     }

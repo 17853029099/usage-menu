@@ -262,11 +262,12 @@ struct QuotaChecks {
         let agy = try parseAntigravity(Data(prettyAgy.utf8))
         precondition(agy.week?.used == 100 && agy.five == nil)
 
-        func agyWindows(_ fiveHourFields: String, weekly: Double) throws -> Reading {
+        func agyWindows(_ fiveHourFields: String, weekly: Double, weeklyReset: Date? = nil) throws -> Reading {
+            let resetField = weeklyReset.map { #","reset_time":"\#(ISO8601DateFormatter().string(from: $0))""# } ?? ""
             let json = """
             {"status":"SUCCESS","command":{"name":"usage","data":{"groups":[{"buckets":[
               {"id":"gemini-5h","window":"5h",\(fiveHourFields)},
-              {"id":"gemini-weekly","window":"weekly","remaining_fraction":\(weekly)}
+              {"id":"gemini-weekly","window":"weekly","remaining_fraction":\(weekly)\(resetField)}
             ]}]}}}
             """
             return try parseAntigravity(Data(json.utf8))
@@ -288,6 +289,22 @@ struct QuotaChecks {
         precondition(nearOne.week?.percent(remaining: true, at: now) == "1%")
         let unknown = try agyWindows(#""remaining_fraction":null"#, weekly: 0.5)
         precondition(unknown.five?.percent(remaining: true, at: now) == "—")
+
+        let weekReset = now.addingTimeInterval(90060)
+        for fraction in [0.0, 0.0094] {
+            let limited = try agyWindows(#""remaining_fraction":1"#, weekly: fraction, weeklyReset: weekReset)
+            precondition(Pool.agGemini.hasExhaustedWeek(limited))
+            let summary = Pool.agGemini.menuSummary(for: limited, at: now)
+            precondition(summary.fields == ["1天1时1分", "0%"])
+            precondition(summary.detail == "距周重置 1天1时1分　周剩余 0%")
+            precondition(Pool.agGemini.menuSummary(for: limited, at: weekReset).fields == ["0分", "—"])
+            precondition(Pool.gemini.menuSummary(for: limited, at: now).fields == ["100%", "—", "0%"])
+            precondition(Pool.codex.menuSummary(for: limited, at: now).fields == ["0%", "1天1时1分"])
+        }
+        precondition(Pool.agGemini.menuSummary(for: agy, at: now).fields == ["—", "0%"])
+        precondition(!Pool.agGemini.hasExhaustedWeek(nearOne))
+        precondition(Pool.agGemini.menuSummary(for: nearOne, at: now).fields == ["0%", "—", "1%"])
+        precondition(!Pool.agGemini.hasExhaustedWeek(nil))
 
         // 8. 过期窗口与到期外推预测检查
         let expired = try Window(used: 90, reset: now)

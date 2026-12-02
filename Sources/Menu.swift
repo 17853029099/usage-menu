@@ -461,7 +461,7 @@ private struct Panel: View {
                     Label(model.busy.isEmpty ? "刷新" : "刷新中", systemImage: "arrow.clockwise")
                 }.disabled(!model.busy.isEmpty)
             }
-            ForEach(Pool.allCases) { pool in
+            ForEach(model.menuPoolOrder) { pool in
                 Divider()
                 let reading = model.readings[pool]
                 VStack(alignment: .leading, spacing: 5) {
@@ -485,7 +485,7 @@ private struct Panel: View {
                         }
                     }
                     HStack(alignment: .top, spacing: 20) {
-                        if pool != .codex {
+                        if pool != .codex && !pool.hasExhaustedWeek(reading) {
                             Meter(label: "5 小时剩余", window: reading?.five, windowHours: 5,
                                   observed: reading?.five?.observed ?? reading?.observed, now: model.now)
                         }
@@ -677,19 +677,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         for pool in pools {
             let reading = model.readings[pool]
             let issue = model.errors[pool] != nil
-            let weekly = reading?.week?.percent(remaining: true, at: model.now) ?? "—"
-            let fields: [String]
-            let detail: String
-            if pool == .codex {
-                let reset = countdown(reading?.week?.reset, now: model.now)
-                fields = [weekly, reset]
-                detail = "周剩余 \(weekly)　距周重置 \(reset)"
-            } else {
-                let five = reading?.five?.percent(remaining: true, at: model.now) ?? "—"
-                let reset = countdown(reading?.five?.reset, now: model.now)
-                fields = [five, reset, weekly]
-                detail = "5 小时剩余 \(five)　距 5 小时重置 \(reset)　周剩余 \(weekly)"
-            }
+            let (fields, detail) = pool.menuSummary(for: reading, at: model.now)
             let text = (fields.joined(separator: "  ") + (issue ? " !" : "")) as NSString
             groups.append((pool.logo, text, ceil(text.size(withAttributes: attrs).width)))
             summary.append(pool.title + "　" + detail + (issue ? "（刷新失败）" : ""))
