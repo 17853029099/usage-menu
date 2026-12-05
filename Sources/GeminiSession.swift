@@ -22,11 +22,15 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
     private let store = WKWebsiteDataStore.default()
     private var loginWindow: NSWindow?
     private var loginWebView: WKWebView?
+    private var readerWindow: NSWindow?
     private var reader: WKWebView?
     private var completion: ((Result<Reading, Error>) -> Void)?
     private var timeout: Timer?
     private var pollTimer: Timer?
     private var isEvaluatingDOM = false
+    private var didCommitMainFrame = false
+    private var lastSampledURL: URL?
+    private var lastSampledTextLength = 0
     private var authConfirmCount = 0
     private var partialReading: Reading?
     private var partialStablePolls = 0
@@ -231,23 +235,53 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         self.completion = completion
         authConfirmCount = 0
         isEvaluatingDOM = false
+        didCommitMainFrame = false
+        lastSampledURL = nil
+        lastSampledTextLength = 0
         partialReading = nil
         partialStablePolls = 0
 
-        // 使用正常桌面视口尺寸和默认 HTTP 缓存策略，像正常浏览器打开官方 /usage 页面。
-        let web = makeWebView(frame: NSRect(x: 0, y: 0, width: 1024, height: 768))
+        // 挂载到离屏透明窗口中，避免 macOS WebKit 将无窗口 WKWebView 视为不可见并降频/挂起 SPA 渲染。
+        let viewport = NSRect(x: 0, y: 0, width: 1024, height: 768)
+        let web = makeWebView(frame: viewport)
+        let hostWindow = NSWindow(
+            contentRect: NSRect(x: -16000, y: -16000, width: viewport.width, height: viewport.height),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        hostWindow.isReleasedWhenClosed = false
+        hostWindow.alphaValue = 0
+        hostWindow.ignoresMouseEvents = true
+        hostWindow.isExcludedFromWindowsMenu = true
+        hostWindow.collectionBehavior = [.transient, .ignoresCycle]
+        hostWindow.contentView = web
+        hostWindow.orderBack(nil)
+        readerWindow = hostWindow
         reader = web
+
         timeout = Timer.scheduledTimer(withTimeInterval: 30, repeats: false) { [weak self] _ in
             guard let self else { return }
             // 仅接受在超时前仍持续稳定的部分读数（中途退回 .loading 时已清零 partialReading）。
             if let partial = self.partialReading, self.partialStablePolls >= 2 {
                 self.finish(.success(partial))
             } else {
-                self.finish(.failure(QuotaError("Gemini 用量页加载超时或未识别到额度，可点「查看用量页」检查。")))
+                self.finish(.failure(QuotaError(self.timeoutDiagnosticMessage())))
             }
         }
         let request = URLRequest(url: preferredUsageURL, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 25)
         web.load(request)
+    }
+
+    private func timeoutDiagnosticMessage() -> String {
+        if !didCommitMainFrame {
+            return "Gemini 用量页 30 秒内未响应（可能网络或代理超时），可点「查看用量页」检查。"
+        }
+        if let url = lastSampledURL, !GeminiParser.isUsagePageURL(url) {
+            let path = url.path.isEmpty ? "/" : url.path
+            return "Gemini 页面停留在 \(path) 未进入用量页，可点「查看用量页」检查。"
+        }
+        return "Gemini 用量页加载超时或未识别到额度（已读文本 \(lastSampledTextLength) 字），可点「查看用量页」检查。"
     }
 
     private func cancelReader() {
@@ -256,6 +290,9 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         pollTimer?.invalidate()
         pollTimer = nil
         isEvaluatingDOM = false
+        didCommitMainFrame = false
+        lastSampledURL = nil
+        lastSampledTextLength = 0
         authConfirmCount = 0
         partialReading = nil
         partialStablePolls = 0
@@ -263,6 +300,10 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         reader?.uiDelegate = nil
         reader?.stopLoading()
         reader = nil
+        readerWindow?.contentView = nil
+        readerWindow?.orderOut(nil)
+        readerWindow?.close()
+        readerWindow = nil
     }
 
     private func finish(_ result: Result<Reading, Error>) {
@@ -290,6 +331,8 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
             guard let dict = value as? [String: Any],
                   let text = dict["text"] as? String else { return }
             let currentURL = (dict["url"] as? String).flatMap(URL.init(string:)) ?? web.url
+            self.lastSampledURL = currentURL
+            self.lastSampledTextLength = text.trimmingCharacters(in: .whitespacesAndNewlines).count
             switch GeminiParser.inspect(text: text, url: currentURL) {
             case .ready(let reading):
                 self.authConfirmCount = 0
@@ -398,7 +441,13 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
         if web === loginWebView {
             loginWindow?.subtitle = web.url?.host ?? ""
             rememberUsageURL(web.url)
+            return
         }
+        guard web === reader, web.url?.host?.lowercased() == "gemini.google.com" else { return }
+        didCommitMainFrame = true
+        lastSampledURL = web.url
+        // 主文档提交后即启动 DOM 轮询，避免因个别子资源慢加载导致 didFinish 迟迟不触发而超时。
+        startDOMPolling(for: web)
     }
 
     func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
@@ -407,7 +456,12 @@ final class GeminiSession: NSObject, WKNavigationDelegate, WKUIDelegate, NSWindo
             return
         }
         guard web === reader, web.url?.host?.lowercased() == "gemini.google.com" else { return }
-        startDOMPolling(for: web)
+        didCommitMainFrame = true
+        if pollTimer == nil {
+            startDOMPolling(for: web)
+        } else {
+            sampleDOM(web)
+        }
     }
 
     func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {

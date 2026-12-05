@@ -451,11 +451,24 @@ private struct Meter: View {
 }
 
 private struct Panel: View {
+    private static var versionLabel: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        return "v\(short)"
+    }
+    private static var versionDetail: String {
+        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—"
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "—"
+        return "版本 \(short) (\(build))"
+    }
     @ObservedObject var model: Dashboard
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
+            HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text("用量查看").font(.system(size: 21, weight: .bold))
+                Text(Self.versionLabel)
+                    .font(.system(size: 12, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.secondary)
+                    .help(Self.versionDetail)
                 Spacer()
                 Button { model.refreshAllManual() } label: {
                     Label(model.busy.isEmpty ? "刷新" : "刷新中", systemImage: "arrow.clockwise")
